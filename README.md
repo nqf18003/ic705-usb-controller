@@ -2,6 +2,8 @@
 
 **▶ 使う（公開ページ）: https://nqf18003.github.io/ic705-usb-controller/**
 
+**⬇ ダウンロード（パソコン用 zip。インターネットが無くても使える）: https://github.com/nqf18003/ic705-usb-controller/releases/latest**
+
 [English is below](#ic-705-usb-controller-for-cw-1)
 
 Icom IC-705 に USB ケーブルでつなぎ、ブラウザーから操作するシンプルなウェブページです。インストールは要りません。
@@ -33,6 +35,17 @@ Icom IC-705 に USB ケーブルでつなぎ、ブラウザーから操作する
 - つないだとき、ページは DTR・RTS をオフにします（USB SEND などの設定で送信にならないように）。
 - 「デモ」ボタンで、無線機が無くても画面を試せます。
 
+## インターネットにつながらない所で使うには（オフライン）
+**A. ホーム画面に追加する（Android・パソコン）**
+1. インターネットにつながる所で、公開ページを Chrome で開きます。
+2. Chrome のメニュー（︙）→「ホーム画面に追加」または「アプリをインストール」を押します（ストアからアプリを入れるわけではありません）。
+3. 次からは、ホーム画面（パソコンはデスクトップなど）のアイコンから開きます。インターネットにつながっているときに開くと、新しい版に自動で入れ替わります。
+
+**B. zip をダウンロードする（パソコンだけ）**
+1. [Releases](https://github.com/nqf18003/ic705-usb-controller/releases/latest) から `ic705-usb-controller-….zip` をダウンロードします。
+2. zip を右クリック →「すべて展開」で展開し、中の `index.html` をダブルクリックして Chrome か Edge で開きます。
+- フォルダの中のファイルは、ばらばらにしないでください。定型文などは公開ページとは別に保存されます。自動では新しい版になりません。
+
 ## データの行き先
 - 無線機へ USB で CI-V の命令を送るだけです。外のサービスへは何も送りません。
 - 定型文・表示の設定などは、この端末のブラウザーの中（localStorage）に覚えます。
@@ -42,6 +55,8 @@ Icom IC-705 に USB ケーブルでつなぎ、ブラウザーから操作する
 # IC-705 USB Controller (for CW)
 
 **▶ Open the page: https://nqf18003.github.io/ic705-usb-controller/**
+
+**⬇ Download (zip for PC, works without internet): https://github.com/nqf18003/ic705-usb-controller/releases/latest**
 
 A simple web page to control the Icom IC-705 over a USB cable from a browser. No installation needed.
 This is the USB version of the [IC-705 Bluetooth Controller](https://nqf18003.github.io/ic705-bt-controller/), with the same screen and features.
@@ -62,6 +77,10 @@ This is the USB version of the [IC-705 Bluetooth Controller](https://nqf18003.gi
 - Only one program can use a COM port at a time.
 - The page turns DTR/RTS off when it connects (so that USB SEND settings do not key the radio).
 - Use "Demo" to try the screen without a radio.
+
+## Using without internet
+- **A. Add to Home screen (Android / PC)**: open the public page with internet, then Chrome menu (⋮) → "Add to Home screen" or "Install app".
+- **B. zip (PC only)**: download `ic705-usb-controller-….zip` from [Releases](https://github.com/nqf18003/ic705-usb-controller/releases/latest), extract it and double-click `index.html` to open it in Chrome or Edge.
 
 ## Where data goes
 - The page only sends CI-V commands to the radio over USB. Nothing is sent to outside services.

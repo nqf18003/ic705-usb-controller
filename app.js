@@ -53,7 +53,7 @@ function log(msg) {
 }
 // バンドの記憶だけの記録（2026-11-15）。いつもの記録は読み出しですぐ流れて消えるので、バンドの記憶の読み書きと
 // バンドボタンで移った先・その理由だけを別に残す（古い順。つなぐたびに消す）。APP_VER は、古い版が開かれていないか見分けるため。
-const APP_VER = '2026-12-18-1'; // 変えたら sw.js の CACHE も同じ名前に変える
+const APP_VER = '2026-12-22-3'; // 変えたら sw.js の CACHE も同じ名前に変える
 function blog(msg) {
   log(msg);
   const el = $('bandLog');
@@ -266,14 +266,16 @@ class DemoLink {
       if (bytes.length > 7) { this.bk = bytes[6]; reply([0xFE, 0xFE, CTRL_ADDR, RADIO_ADDR, 0xFB, 0xFD]); }
       else reply([0xFE, 0xFE, CTRL_ADDR, RADIO_ADDR, 0x16, 0x47, this.bk, 0xFD]);
     } else if (bytes[4] === 0x1A && bytes[5] === 0x01 && bytes.length > 9) {   // 書き込み
-      if (this.stack[bytes[6]]) this.stack[bytes[6]][bytes[7] - 1] = [bcdToHz(bytes.slice(8, 13)), bytes[13], bytes[14]];
+      if (this.stack[bytes[6]]) this.stack[bytes[6]][bytes[7] - 1] = [bcdToHz(bytes.slice(8, 13)), bytes[13], bytes[14], bytes[15]];
       reply([0xFE, 0xFE, CTRL_ADDR, RADIO_ADDR, 0xFB, 0xFD]);
     } else if (bytes[4] === 0x1A && bytes[5] === 0x01) {
       const st = this.stack[bytes[6]] && this.stack[bytes[6]][bytes[7] - 1];
       if (!st) reply([0xFE, 0xFE, CTRL_ADDR, RADIO_ADDR, 0xFA, 0xFD]);
-      else reply([0xFE, 0xFE, CTRL_ADDR, RADIO_ADDR, 0x1A, 0x01, bytes[6], bytes[7], ...hzToBcd(st[0]), st[1], st[2], 0x00, 0x00, 0x00, 0xFD]);
+      else reply([0xFE, 0xFE, CTRL_ADDR, RADIO_ADDR, 0x1A, 0x01, bytes[6], bytes[7], ...hzToBcd(st[0]), st[1], st[2], st[3] || 0x00, 0x00, 0x00, 0xFD]);
+    } else if (bytes[4] === 0x26 && bytes.length === 7) {   // 読み出し
+      reply([0xFE, 0xFE, CTRL_ADDR, RADIO_ADDR, 0x26, 0x00, this.mode, this.data || 0, this.fil, 0xFD]);
     } else if (bytes[4] === 0x26) {
-      this.mode = bytes[6]; this.fil = bytes[8]; reply([0xFE, 0xFE, CTRL_ADDR, RADIO_ADDR, 0xFB, 0xFD]);
+      this.mode = bytes[6]; this.data = bytes[7]; this.fil = bytes[8]; reply([0xFE, 0xFE, CTRL_ADDR, RADIO_ADDR, 0xFB, 0xFD]);
     } else if (bytes[4] === 0x04) {
       reply([0xFE, 0xFE, CTRL_ADDR, RADIO_ADDR, 0x04, this.mode, this.fil, 0xFD]);
     } else if (bytes[4] === 0x06) {
@@ -332,6 +334,7 @@ async function sendWait(bytes, note, ms = 1000, match = null, precise = false) {
 const parser = new FrameParser((f) => {
   if (DEBUG) log(t('lgRx', { hex: hex(f) }));
   if (f[1] !== 0xFE || f[3] !== RADIO_ADDR) return;
+  if (f[2] === CTRL_ADDR) openReplyGate();   // こちらあての返事（本体が自分から出す知らせは 00 あてなので数えない）
   heard = true;   // 本体から何か届いた（まちがった COM ポートでも、本体が自分から知らせる周波数は届くことがある）
   for (const w of waiters.slice()) if (w.match(f)) { waiters.splice(waiters.indexOf(w), 1); clearTimeout(w.timer); w.resolve(f); }
   const cmd = f[4];
@@ -439,10 +442,23 @@ async function withLoading(total, fn) {
 
 // 送るのは 1 つずつ順番に（書き込みを重ねないため）
 let sendChain = Promise.resolve();
+// 前の命令の返事（読んだ値・FB・FA のどれか）が来るまで、最長 REPLY_GAP だけ待ってから次を送る（2026-12-22）。
+// 続けて送ると本体が命令を落とすことがあるため。ボタンの命令が、いつもの読み出しと重なって落ちないようにもなる
+const REPLY_GAP = 120;
+let replyGate = null;       // 返事待ちの印 { p, open, until }。null = 待っていない
+function setReplyGate() {
+  const gate = { until: Date.now() + REPLY_GAP };
+  gate.p = new Promise((res) => { gate.open = res; });
+  replyGate = gate;
+}
+function openReplyGate() { if (replyGate) { replyGate.open(); replyGate = null; } }
 function send(bytes, note) {
   const job = sendChain.then(async () => {
+    const gate = replyGate, left = gate ? gate.until - Date.now() : 0;
+    if (left > 0) await Promise.race([gate.p, preciseSleep(left)]);
     if (!link) return;
     if (DEBUG) log(t('lgTx', { hex: hex(bytes) }) + (note ? '  ' + note : ''));
+    if (bytes[1] === 0xFE) setReplyGate();   // 返事が書き込みの終わりより先に届くこともあるので、送る前に印を付ける
     await link.write(bytes);
     if (load.depth) { load.done++; showLoading(); }
   });
@@ -459,6 +475,14 @@ let pollBusy = false;
 // スマホと IC-705 の電池のため。完全には止めず、念のための合図にもする）。画面に戻ったら、すぐに全部を 1 回読み直す（下の visibilitychange）
 const HIDDEN_POLL_MS = 10000;
 let hiddenPolledAt = 0;
+// 読む命令を、1 つずつ返事を待って送る。ボタンを押した・つまみを回した・まとめ読みが始まったときは、
+// その回の残りを読まない（古い返事で表示が戻らないように）
+async function readList(list, g) {
+  for (const c of list) {
+    if (!alive(g) || pendingHz || Date.now() < quietUntil || load.depth || cwBusy) return;
+    await sendWait(c, null, POLL_WAIT);
+  }
+}
 async function poll() {
   // CW の文章を送っている間は読まない（2026-11-15 実機で単語が時々抜けた。やり取りを減らして本体のじゃまをしないため）
   if (!link || Date.now() < quietUntil || pendingHz || pollBusy || load.depth || cwBusy) return;
@@ -482,11 +506,7 @@ async function poll() {
     if (shown('secDtx')) list.push(civ(0x21, 0x00));
     for (let i = 0; i < 2 && i < turn.length; i++) list.push(turn[turnIdx++ % turn.length]);
     for (let i = 0; i < 4 && i < slow.length; i++) list.push(slow[slowIdx++ % slow.length]);
-    for (const c of list) {
-      // ボタンを押した・つまみを回した・まとめ読みが始まったときは、その回の残りを読まない（古い返事で表示が戻らないように）
-      if (!alive(g) || pendingHz || Date.now() < quietUntil || load.depth || cwBusy) break;
-      await sendWait(c, null, POLL_WAIT);
-    }
+    await readList(list, g);
   } catch (e) { log(t('lgSendFail', { msg: e.message })); }
   finally { pollBusy = false; }
 }
@@ -512,13 +532,13 @@ function pollLists() {
   return { turn, slow };
 }
 // 画面に戻ったとき: 見えない間に本体で変えたかもしれないので、表示している項目を 1 回ずつ全部読む。
-// 帯（読み取り中）は出さず、返事も待たない（いつもの読み出しと同じく、返事が来たものから表示が変わる）
+// 帯（読み取り中）は出さない。いつもの読み出しと同じく、1 つずつ返事を待って送る（2026-12-22。前は約 20 個を続けて送っていた）
 document.addEventListener('visibilitychange', async () => {
   if (document.hidden || !link || load.depth || cwBusy || pollBusy) return;
   const g = connGen, { turn, slow } = pollLists();
   pollBusy = true;
   try {
-    for (const c of [civ(0x03), ...(shown('secDtx') ? [civ(0x21, 0x00)] : []), ...turn, ...slow]) { if (!alive(g)) return; await send(c); }
+    await readList([civ(0x03), ...(shown('secDtx') ? [civ(0x21, 0x00)] : []), ...turn, ...slow], g);
   } catch (e) { log(t('lgSendFail', { msg: e.message })); }
   finally { pollBusy = false; }
 });
@@ -578,7 +598,7 @@ async function connect(kind) {
   $('freq').textContent = '--.---.---';
   lastReply = 0; heard = false; turnIdx = slowIdx = 0; pollBusy = false; load.depth = 0; curHz = 0; step = 0; pendingHz = 0; pollCount = 0; radioTs = null; dtxOn = null; ritOn = null; cw.wpm = cw.pct = cw.bk = cw.key = null; resetPower(); fil.mode = fil.fil = fil.idx = null; resetRx(); bandMem = {}; stacks = {}; inUse = {}; guessUse = {}; lastBandCode = 0;
   // 前の回の後片付け（受け取り途中のかけらと、返事を待っている印。2026-11-15 見直し）
-  parser.buf = [];
+  parser.buf = []; openReplyGate();
   for (const w of waiters.splice(0)) { clearTimeout(w.timer); w.resolve(null); }
   const g = ++connGen;
   link = kind === 'demo' ? new DemoLink() : useUsb() ? new UsbLink() : new SerialLink();
@@ -586,11 +606,14 @@ async function connect(kind) {
   blog(t('blVer', { v: APP_VER }));
   clog(t('blVer', { v: APP_VER }));
   setButtons(true);
+  const l = link;
+  // 接続の途中で「切断」を押したあとに接続が出来上がったら、ここで閉じる（2026-12-22。前は裏でつながったまま残った）。
+  // 同じ機器で次の接続がもう始まっているとき（Bluetooth）は、そちらを切らないように閉じない
+  const dropLate = () => { if (!(link && link.device && link.device === l.device)) l.close(); };
   try {
     status('stConnecting');
-    const l = link;
     await l.open((b) => parser.push(b), () => { if (link === l) onClosed(); });   // 前の回の「切れた」で新しい回を閉じない
-    if (!alive(g)) return;
+    if (!alive(g)) { dropLate(); return; }
     // まず周波数を読んで、命令に返事をするポートか確かめる（IC-705 の COM ポートは 2 つ。A が CI-V、B は GPS などの出力用で返事が無い）。
     // 返事が無ければ、何か届いていたら「もう片方のポートを」、何も届かなければ「返事がありません」と出して切る（IC-9700 版と同じ）
     status('stChecking');
@@ -621,7 +644,7 @@ async function connect(kind) {
     }, POLL_MS);
     poll();
   } catch (e) {
-    if (!alive(g)) return;                  // 前の回のエラーで、新しい回を切らない
+    if (!alive(g)) { dropLate(); return; }  // 前の回のエラーで、新しい回を切らない
     if (e && e.name === 'NotFoundError') status('stNotChosen');
     else if (e && (e.name === 'InvalidStateError' || e.name === 'NetworkError' || e.name === 'SecurityError')) status('stBusy', { msg: e.message });
     else status('stFailed', { msg: e.message });
@@ -684,7 +707,7 @@ function followRadioTs() {
 async function sendTs(code) {
   radioTs = TS_TABLE[code];
   try {
-    await send(civ(0x10, code), t('nTs', { v: code ? fmtStep(TS_TABLE[code]) : 'OFF' }));
+    await send(civ(0x10, numToBcd1(code)), t('nTs', { v: code ? fmtStep(TS_TABLE[code]) : 'OFF' }));
     setTimeout(() => send(civ(0x10)), 300);   // 本当に変わったか読み直す
   } catch (e) { log(t('lgSendFail', { msg: e.message })); }
 }
@@ -781,7 +804,7 @@ function updateControls() {
   $('wpm').disabled = !on;
   $('pwr').disabled = !on;
   document.querySelectorAll('#bk button, #keytype button').forEach((b) => { b.disabled = !on; });
-  if (!on) { cwJob++; cwBusy = false; cw.wpm = cw.pct = cw.bk = cw.key = null; resetPower(); fil.mode = fil.fil = fil.idx = null; resetRx(); }
+  if (!on) { sliderBusy = cw.busy.wpm = cw.busy.pct = fil.busy = false; cwJob++; cwBusy = false; cw.wpm = cw.pct = cw.bk = cw.key = null; resetPower(); fil.mode = fil.fil = fil.idx = null; resetRx(); }
   showPower();
   showCw();
   showOffset();
@@ -989,6 +1012,14 @@ $('dtxSlider').addEventListener('change', () => {   // 手を離したときに�
 document.querySelectorAll('#shiftMode button').forEach((b) => {
   b.addEventListener('click', () => { if (link) sendShiftMode(b.dataset.mode); });
 });
+// スライダーを動かして元の位置に戻して離すと change が来ず、「操作中」の印が残って本体の変化に追従しなくなった（2026-12-22）。
+// 指・マウスを離したあと（change が来るならその後）に、残っている印を消して本体の値で描き直す
+function clearSliderBusy() {
+  if (!sliderBusy && !cw.busy.wpm && !cw.busy.pct && !fil.busy) return;
+  sliderBusy = cw.busy.wpm = cw.busy.pct = fil.busy = false;
+  showOffset(); showCw(); showFilter();
+}
+for (const n of ['mouseup', 'touchend', 'touchcancel', 'blur']) window.addEventListener(n, () => setTimeout(clearSliderBusy, 0), true);
 // ---- 周波数のコピー（ログソフトに貼るため） ----
 // kilo = false: MHz（例 7.015000）、true: 1000 倍の kHz（例 7015.000。ユーザーの希望の「×1000」）
 async function copyFreq(kilo) {
@@ -1076,8 +1107,9 @@ const MORSE = { A: '.-', B: '-...', C: '-.-.', D: '-..', E: '.', F: '..-.', G: '
   '=': '-...-', '+': '.-.-.', '"': '.-..-.', '@': '.--.-.' };
 const CW_DEFAULTS = ['CQ CQ CQ', '5NN TU', 'TU 73', 'QRZ?'];
 var cwJob = 0, cwBusy = false;   // var: 起動時に showCwMsg が先に呼ばれても困らないように
+// 全角の英数字・記号・空白は半角に直す（2026-12-22。前は知らせなしに消え、「CQ　DE」が「CQDE」になった）
 function cwClean(s) {
-  return Array.from(s.toUpperCase().replace(/[“”]/g, '"').replace(/[‘’]/g, "'")).filter((c) => CW_OK.test(c)).join('').replace(/\s+/g, ' ').trim();
+  return Array.from(s.normalize('NFKC').toUpperCase().replace(/[“”]/g, '"').replace(/[‘’]/g, "'").replace(/\s/g, ' ')).filter((c) => CW_OK.test(c)).join('').replace(/ +/g, ' ').trim();
 }
 // 単語ごとに分ける（29 文字より長い単語は 29 文字で切る。続きがあるものは最後に空白を足して、単語の間をあける）。
 // 2026-11-15 実機: 30 文字ずつ「送り終わってから次」だと、つなぎ目に不自然な間があいた。
@@ -1624,14 +1656,20 @@ function setGuess(code, hz = curHz, mode = fil.mode) {
   });
   if (g >= 0) guessUse[code] = g; else delete guessUse[code];
 }
-async function writeInUse(b, g = connGen) {
+// 今のデータモード（USB-D など。00 = OFF）を読む。分からなければ null（2026-12-22。
+// 前は読んでいなかったので、バンドを移って戻ると USB-D が USB になることがあった）。返事: 26 00 <モード> <データモード> <フィルター>
+async function readDataMode() {
+  const f = await sendWait(civ(0x26, 0x00), null, 800, (x) => x[4] === 0x26 && x[5] === 0x00);
+  return f && f.length >= 10 ? f[7] : null;
+}
+async function writeInUse(b, g = connGen, dm = null) {
   const list = b && stacks[b.code], i = b ? inUse[b.code] : null;
   const e = list && i != null ? list[i] : null;
   if (!alive(g) || !e || !e.raw || !curHz || curHz < b.lo || curHz > b.hi) return;
-  const mode = fil.mode != null ? fil.mode : e.mode, filter = fil.fil != null ? fil.fil : e.filter;
-  if (e.hz === curHz && e.mode === mode && e.filter === filter) return;   // 変わっていなければ書かない
+  const mode = fil.mode != null ? fil.mode : e.mode, filter = fil.fil != null ? fil.fil : e.filter, data = dm != null ? dm : e.data;
+  if (e.hz === curHz && e.mode === mode && e.filter === filter && e.data === data) return;   // 変わっていなければ書かない
   const body = e.raw.slice();
-  body.splice(0, 5, ...hzToBcd(curHz)); body[5] = mode; body[6] = filter;
+  body.splice(0, 5, ...hzToBcd(curHz)); body[5] = mode; body[6] = filter; body[7] = data;
   const hz = curHz;
   const r = await sendWait(civ(0x1A, 0x01, b.code, i + 1, ...body), t('nBandWrite', { v: b.name, p: t(POS[i]), f: fmtMHz(hz) }),
     STACK_WAIT, (x) => x[4] === 0xFB || x[4] === 0xFA);
@@ -1643,7 +1681,7 @@ async function writeInUse(b, g = connGen) {
     ok = !!f && bcdToHz(f.slice(8, 13)) === hz;
   }
   if (ok) {
-    list[i] = { hz, mode, filter, data: e.data, raw: body };
+    list[i] = { hz, mode, filter, data, raw: body };
     saveSnap(b.code, list, i);
     blog(t('blWrote', { v: b.name, p: t(POS[i]), f: fmtMHz(hz) }));
   } else {
@@ -1672,7 +1710,12 @@ async function selectBand(code) {
     try {
       const note = t('nBand', { v: b.name });
       const say = (hz, why) => blog(t('blMove', { v: b.name, f: fmtMHz(hz), why }));
-      if (cur !== b) await writeInUse(cur, g);   // 出ていくバンドの使用中の記憶へしまう
+      if (cur && cur !== b) {
+        const dm = await readDataMode();
+        if (!alive(g)) return;
+        if (bandMem[cur.code]) bandMem[cur.code].data = dm;   // 戻ってきたときに同じデータモードにする
+        await writeInUse(cur, g, dm);              // 出ていくバンドの使用中の記憶へしまう
+      }
       if (!alive(g)) return;
       const st = stacks[code], k = inUse[code];
       // 記憶を読んであるバンドは、ページが覚えている使用中の記憶へ移る（読まないので速い）
@@ -1690,7 +1733,8 @@ async function selectBand(code) {
       if (m && cur !== b) {
         const i = r ? stacks[code].findIndex((e) => e && e.hz === m.hz) : -1;
         if (i >= 0) { inUse[code] = i; saveSnap(code, stacks[code], i); } else { delete inUse[code]; setGuess(code, m.hz, m.mode); }
-        say(m.hz, t('whySeen')); await moveTo(m.hz, m.mode, m.filter, m.data || 0x00, note); return;
+        const data = m.data != null ? m.data : i >= 0 ? stacks[code][i].data : 0x00;   // 本体のキーで出たバンドは、本体がしまった記憶のデータモード
+        say(m.hz, t('whySeen')); await moveTo(m.hz, m.mode, m.filter, data, note); return;
       }
       // 今いるバンドのボタンは、記憶を読み直して下に並べるだけ（移らない）
       if (cur === b) {
@@ -1735,7 +1779,7 @@ async function selectStack(i) {
   if (!link || locked || load.depth || !e) return;
   const g = connGen;
   await withLoading(null, async () => {
-    if (inUse[b.code] !== i) await writeInUse(b, g);   // 別の記憶を選ぶ前に、今の使用中の記憶へしまう（本体と同じ）
+    if (inUse[b.code] !== i && inUse[b.code] != null) await writeInUse(b, g, await readDataMode());   // 別の記憶を選ぶ前に、今の使用中の記憶へしまう（本体と同じ）
     if (!alive(g) || !stacks[b.code]) return;
     inUse[b.code] = i;
     saveSnap(b.code, stacks[b.code], i);

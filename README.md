@@ -50,6 +50,9 @@ Icom IC-705 に USB ケーブルでつなぎ、ブラウザーから操作する
 - 無線機へ USB で CI-V の命令を送るだけです。外のサービスへは何も送りません。
 - 定型文・表示の設定などは、この端末のブラウザーの中（localStorage）に覚えます。
 
+## ライセンス
+MIT License（[LICENSE](LICENSE)）
+
 ---
 
 # IC-705 USB Controller (for CW)
@@ -85,3 +88,6 @@ This is the USB version of the [IC-705 Bluetooth Controller](https://nqf18003.gi
 ## Where data goes
 - The page only sends CI-V commands to the radio over USB. Nothing is sent to outside services.
 - Presets and display settings are stored in this browser (localStorage).
+
+## License
+MIT License ([LICENSE](LICENSE))
